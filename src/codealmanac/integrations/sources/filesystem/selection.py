@@ -108,6 +108,13 @@ SECONDARY_ROLE_FILENAMES = frozenset(
         "store.py",
     }
 )
+TEST_PATH_SEGMENTS = frozenset(
+    {
+        "__tests__",
+        "test",
+        "tests",
+    }
+)
 
 
 def ranked_directory_candidates(
@@ -133,7 +140,7 @@ def directory_candidate_key(
     candidate: FilesystemDirectoryCandidate,
 ) -> tuple[int, int, int, str]:
     return (
-        filename_role_rank(candidate.path),
+        filename_role_rank(candidate.path, candidate.display_path),
         unchanged_content_rank(candidate.path),
         path_depth(candidate.display_path),
         candidate.display_path.casefold(),
@@ -168,15 +175,60 @@ def diverse_directory_candidates(
         index += 1
 
 
-def filename_role_rank(path: Path) -> int:
+def filename_role_rank(path: Path, display_path: str | None = None) -> int:
     name = path.name
+    if name in LOW_VALUE_FILENAMES:
+        return 4
+    if is_test_path(path, display_path):
+        return 3
     if name in PRIMARY_ROLE_FILENAMES:
         return 0
     if name in SECONDARY_ROLE_FILENAMES:
         return 1
-    if name in LOW_VALUE_FILENAMES:
-        return 4
     return 2
+
+
+def is_test_path(path: Path, display_path: str | None = None) -> bool:
+    """True when a path looks like test material for directory sampling.
+
+    Path-segment checks use a relative ``display_path`` when provided so a
+    parent directory named ``tests`` outside the inspected tree cannot demote
+    every file. Absolute ``display_path`` values are ignored for segment
+    matching (``display_path()`` falls back to ``str(path)`` outside cwd).
+    Basename heuristics cover co-located tests such as ``test_foo.py``,
+    ``foo_test.go``, and ``foo.test.ts``.
+    """
+    if display_path is not None and _has_test_path_segment(display_path):
+        return True
+    return _is_test_filename(path)
+
+
+def _has_test_path_segment(relative_path: str) -> bool:
+    path = Path(relative_path)
+    if path.is_absolute():
+        return False
+    parts = (
+        part.casefold() for part in path.parts if part not in {"", ".", "/"}
+    )
+    return any(part in TEST_PATH_SEGMENTS for part in parts)
+
+
+def _is_test_filename(path: Path) -> bool:
+    name_folded = path.name.casefold()
+    if name_folded == "conftest.py":
+        return True
+    if name_folded.startswith("test_"):
+        return True
+    stem = path.stem
+    stem_folded = stem.casefold()
+    if stem_folded.endswith(("_test", "_tests", "_spec")):
+        return True
+    if stem_folded.endswith((".test", ".spec")):
+        return True
+    suffix = path.suffix.casefold()
+    return suffix == ".java" and (
+        stem.endswith(("Test", "Tests")) or stem.startswith("Test")
+    )
 
 
 def unchanged_content_rank(path: Path) -> int:
